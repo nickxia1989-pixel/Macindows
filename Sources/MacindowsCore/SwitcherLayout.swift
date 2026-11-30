@@ -9,7 +9,7 @@ public enum SwitcherDirection: Equatable {
 public struct SwitcherLayout {
     public static let inset: CGFloat = 14
     public static let pictureInset: CGFloat = 7
-    public static let titleSpace: CGFloat = 28
+    public static let titleSpace: CGFloat = 32
     public static let defaultAspect: CGFloat = 1.6
     public let size: CGSize
     /// 每张卡片在所属页面中的位置，下标就是窗口下标。

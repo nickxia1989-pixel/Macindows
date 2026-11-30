@@ -4,6 +4,8 @@
 "启用 Macindows" = "Enable Macindows";
 "显示程序坞窗口缩略图" = "Show Dock Window Thumbnails";
 "用 ⌘Tab 切换窗口" = "Switch Windows with ⌘Tab";
+"最近平铺" = "Recent Grid";
+"按应用分组" = "By App";
 "⌘Tab 未能启用，点此重试" = "⌘Tab Unavailable — Click to Retry";
 "停在缩略图上时预览整个窗口" = "Preview the Whole Window When Resting on a Thumbnail";
 "需要“录屏与系统录音”权限，点此打开系统设置" = "Needs Screen & System Audio Recording Permission. Click to Open System Settings";
@@ -40,6 +42,7 @@
 "已隐藏" = "Hidden";
 "其他桌面" = "Other Desktop";
 "快捷键 %d" = "Shortcut %d";
+"按 1–%d" = "Press 1–%d";
 "应用" = "Application";
 "第 %d / %d 页" = "Page %d of %d";
 "应用角标 %@" = "App badge %@";

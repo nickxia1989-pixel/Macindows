@@ -34,7 +34,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.prepare()
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         log("launch Macindows \(version) on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
-        defaults.register(defaults: ["enabled": true, "thumbnails": false, "peek": true, "windowSwitcher": false])
+        defaults.register(defaults: [
+            "enabled": true,
+            "thumbnails": false,
+            "peek": true,
+            "windowSwitcher": false,
+            "switcherStyle": SwitcherStyle.recentGrid.rawValue,
+        ])
         buildStatusItem()
         statusItem.button?.appearsDisabled = !defaults.bool(forKey: "enabled")
         reopenObserver = DistributedNotificationCenter.default().addObserver(
@@ -80,8 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Accessibility.limitWaiting()
         hover.onWindowFocused = { [weak self] app, window in self?.switcher.noteFocused(app: app, window: window) }
         hover.externalWindowlessPreview = { [weak self] app in self?.switcher.lastClosedPreview(for: app) }
-        switcher.readApplicationBadges = { [dock = hover.dock] in dock.applicationBadgeNumbers() }
+        switcher.readApplicationDockInfo = { [dock = hover.dock] in dock.applicationDockInfo() }
+        switcher.cachedApplicationOrder = { [dock = hover.dock] in dock.cachedApplicationOrder }
         switcher.fallbackWindowlessPreview = { [weak self] app in self?.hover.fallbackWindowlessPreview(for: app) }
+        switcher.style = currentSwitcherStyle
         switcher.onBegin = { [weak self] in
             self?.forgetToggle()
             self?.hover.dismissAfterClick()
@@ -90,6 +98,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hover.wantsThumbnails = defaults.bool(forKey: "thumbnails")
         hover.wantsPeek = defaults.bool(forKey: "peek")
         hover.start()
+        DispatchQueue.global(qos: .utility).async { [dock = hover.dock] in
+            _ = dock.applicationOrder()
+        }
 
         interceptor.decide = { [weak self] point in self?.decide(clickAt: point) ?? .passThrough }
         interceptor.onMouseDown = { [weak self] point, isRightButton in
@@ -115,7 +126,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateWindowSwitcher()
     }
 
+    private var currentSwitcherStyle: SwitcherStyle {
+        SwitcherStyle(rawValue: defaults.string(forKey: "switcherStyle") ?? "") ?? .recentGrid
+    }
+
     private func updateWindowSwitcher() {
+        switcher.style = currentSwitcherStyle
         if running, defaults.bool(forKey: "enabled"), defaults.bool(forKey: "windowSwitcher") {
             switcher.start()
         } else {
@@ -274,6 +290,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switchWindows.target = self
         switchWindows.state = defaults.bool(forKey: "windowSwitcher") ? .on : .off
         menu.addItem(switchWindows)
+        if defaults.bool(forKey: "windowSwitcher") {
+            let style = currentSwitcherStyle
+            let recentGrid = NSMenuItem(title: L("最近平铺"), action: #selector(selectRecentGridSwitcher), keyEquivalent: "")
+            recentGrid.target = self
+            recentGrid.state = style == .recentGrid ? .on : .off
+            recentGrid.indentationLevel = 1
+            menu.addItem(recentGrid)
+
+            let byApp = NSMenuItem(title: L("按应用分组"), action: #selector(selectByAppSwitcher), keyEquivalent: "")
+            byApp.target = self
+            byApp.state = style == .byApp ? .on : .off
+            byApp.indentationLevel = 1
+            menu.addItem(byApp)
+        }
 
         let thumbnails = NSMenuItem(title: L("显示程序坞窗口缩略图"), action: #selector(toggleThumbnails), keyEquivalent: "")
         thumbnails.target = self
@@ -357,6 +387,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.set(value, forKey: "windowSwitcher")
         updateWindowSwitcher()
         if value, switcher.isRunning, !Thumbnailer.isAuthorized { Thumbnailer.requestAccess() }
+    }
+
+    @objc private func selectRecentGridSwitcher() {
+        setSwitcherStyle(.recentGrid)
+    }
+
+    @objc private func selectByAppSwitcher() {
+        setSwitcherStyle(.byApp)
+    }
+
+    private func setSwitcherStyle(_ style: SwitcherStyle) {
+        defaults.set(style.rawValue, forKey: "switcherStyle")
+        switcher.style = style
+        log("switcherStyle=\(style.rawValue)")
     }
 
     @objc private func toggleThumbnails() {

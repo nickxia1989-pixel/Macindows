@@ -45,6 +45,7 @@ final class DockInspector {
         var list: AXUIElement?
         var zone = CGRect.null
         var isHorizontal = true
+        var lastOrder: [String: Int] = [:]
     }
 
     /// 点击监听在它自己的线程上，也要问「鼠标停在哪个图标上」「这次点击在不在程序坞范围里」，所以这两样加锁
@@ -221,16 +222,43 @@ final class DockInspector {
         (list?.elements(kAXChildrenAttribute) ?? []).compactMap(makeItem)
     }
 
-    /// 在后台按应用包路径取程序坞的数字角标。同名应用可以安装在不同位置。
-    func applicationBadgeNumbers() -> [String: String] {
-        var result: [String: String] = [:]
+    /// 在后台按应用包路径同时读取程序坞的数字角标和图标固定次序。同名应用可以安装在不同位置。
+    func applicationDockInfo() -> (badges: [String: String], order: [String: Int]) {
+        var badges: [String: String] = [:]
+        var order: [String: Int] = [:]
+        var rank = 0
         for tile in list?.elements(kAXChildrenAttribute) ?? [] {
             guard tile.string(kAXSubroleAttribute) == "AXApplicationDockItem",
-                  let count = WindowBadges.dockNumber(tile.string("AXStatusLabel")),
                   let url = tile.url(kAXURLAttribute) else { continue }
-            result[url.standardizedFileURL.path] = count
+            let path = url.standardizedFileURL.path
+            if order[path] == nil {
+                order[path] = rank
+                rank += 1
+            }
+            if let count = WindowBadges.dockNumber(tile.string("AXStatusLabel")) {
+                badges[path] = count
+            }
         }
-        return result
+        if !order.isEmpty {
+            shared.withLockUnchecked { $0.lastOrder = order }
+            return (badges, order)
+        }
+        return (badges, shared.withLockUnchecked { $0.lastOrder })
+    }
+
+    /// 在后台按应用包路径取程序坞的数字角标。同名应用可以安装在不同位置。
+    func applicationBadgeNumbers() -> [String: String] {
+        applicationDockInfo().badges
+    }
+
+    /// 读取程序坞图标固定次序（按标准化应用包路径索引）；若本次暂未读到则回退上次缓存值。
+    func applicationOrder() -> [String: Int] {
+        applicationDockInfo().order
+    }
+
+    /// 最近一次已读到的程序坞应用固定次序，零阻塞供切换器排序兜底使用。
+    var cachedApplicationOrder: [String: Int] {
+        shared.withLockUnchecked { $0.lastOrder }
     }
 
     private func makeItem(_ element: AXUIElement) -> DockItem? {

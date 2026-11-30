@@ -6,12 +6,14 @@ import MacindowsCore
 final class SwitcherShortcut {
     enum Action {
         case step(backwards: Bool)
+        case grave(shift: Bool)
         case move(SwitcherDirection)
         case closeSelected
         case minimizeSelected
         case hideSelected
         case quitSelected
         case commit
+        case escape
         case cancel
         case selectShortcut(Int)
     }
@@ -134,33 +136,35 @@ final class SwitcherShortcut {
                 if let direction = Self.arrows[key], flags.intersection([.maskAlternate, .maskControl, .maskShift]).isEmpty {
                     send(.move(direction), for: tracking)
                 } else if key == kVK_ANSI_Grave, flags.intersection(otherModifiers).isEmpty {
-                    send(.step(backwards: !flags.contains(.maskShift)), for: tracking)
+                    send(.grave(shift: flags.contains(.maskShift)), for: tracking)
                 }
             }
             return true
         }
+        if let tracking, key == kVK_Escape, !repeating {
+            swallowed.insert(key)
+            send(.escape, for: tracking)
+            return true
+        }
         if let tracking, flags.contains(.maskCommand) {
-            // 反引号：与原生 ⌘Tab 一致，按住 ⌘ 时单手反向选择。
+            // 反引号：最近平铺下与原生 ⌘Tab 一致单手反向选；按应用分组下在当前列内切窗口。
             if key == kVK_ANSI_Grave, flags.intersection(otherModifiers).isEmpty {
                 swallowed.insert(key)
-                send(.step(backwards: !flags.contains(.maskShift)), for: tracking)
+                send(.grave(shift: flags.contains(.maskShift)), for: tracking)
                 return true
             }
-            // 方向键在网格中按行列移动（Mac 键盘的方向键会自带 maskSecondaryFn，不能排除它）。
+            // 方向键在网格或列阵中按行列移动（Mac 键盘的方向键会自带 maskSecondaryFn，不能排除它）。
             if let direction = Self.arrows[key], flags.intersection([.maskAlternate, .maskControl, .maskShift]).isEmpty {
                 swallowed.insert(key)
                 send(.move(direction), for: tracking)
                 return true
             }
-            // 面板已显示时的快捷操作：数字键直达当前页前 9 张卡片；W 关闭窗口、Q 退出应用、H 隐藏、M 最小化。
+            // 面板已显示时的快捷操作：数字键 1–9（单段或两段由主线程按模式处理）；W 关闭窗口、Q 退出应用、H 隐藏、M 最小化。
             if visibleShortcutCount != nil,
                flags.intersection([.maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]).isEmpty {
-                if let number = Self.digits[key], let count = visibleShortcutCount {
+                if let number = Self.digits[key] {
                     swallowed.insert(key)
-                    if number <= count {
-                        self.tracking = nil
-                        send(.selectShortcut(number - 1), for: tracking)
-                    }
+                    send(.selectShortcut(number - 1), for: tracking)
                     return true
                 }
                 if !repeating {

@@ -156,8 +156,8 @@ private final class SwitcherCard: NSView {
         badge.imageScaling = .scaleProportionallyUpOrDown
         badge.wantsLayer = true
         badge.layer?.shadowColor = NSColor.black.cgColor
-        badge.layer?.shadowOpacity = 0.55
-        badge.layer?.shadowRadius = 2
+        badge.layer?.shadowOpacity = 0.28
+        badge.layer?.shadowRadius = 1.5
         badge.layer?.shadowOffset = .zero
         addSubview(badge)
 
@@ -176,10 +176,15 @@ private final class SwitcherCard: NSView {
             statusPill.isHidden = true
         }
 
+        let iconSide: CGFloat = 28
+        let rowMidY = bounds.height - SwitcherLayout.titleSpace / 2 - 3
+        let rowLeft: CGFloat = 7
+        let titleX = rowLeft + iconSide + 4
+        badge.frame = NSRect(x: rowLeft, y: round(rowMidY - iconSide / 2), width: iconSide, height: iconSide)
         title.font = .systemFont(ofSize: 12.5, weight: .medium)
         title.lineBreakMode = .byTruncatingTail
         title.maximumNumberOfLines = 1
-        title.frame = NSRect(x: 10, y: bounds.height - SwitcherLayout.titleSpace + 2, width: bounds.width - 20, height: 18)
+        title.frame = NSRect(x: titleX, y: round(rowMidY - 9), width: max(20, bounds.width - titleX - 9), height: 18)
         addSubview(title)
         addSubview(appCount)
         if let shortcutNumber {
@@ -218,7 +223,6 @@ private final class SwitcherCard: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         updateDescription()
-        badge.isHidden = true
         positionPicture(size: entry.previewSize)
         updateColors()
     }
@@ -232,7 +236,6 @@ private final class SwitcherCard: NSView {
         preview.image = image
         preview.alphaValue = entry.isDimmedPreview ? 0.78 : 1
         fallback.isHidden = true
-        badge.isHidden = false
         updateColors()
     }
 
@@ -252,9 +255,6 @@ private final class SwitcherCard: NSView {
         let symbolSide = min(64, round(min(picture.width, picture.height) * 0.52))
         fallback.frame = NSRect(x: picture.midX - symbolSide / 2, y: picture.midY - symbolSide / 2,
                                 width: symbolSide, height: symbolSide)
-        let badgeSide = min(34, max(20, round(picture.height * 0.24)), bounds.width - 6)
-        let badgeX = max(3, min(bounds.width - badgeSide - 3, picture.maxX - badgeSide + 2))
-        badge.frame = NSRect(x: badgeX, y: max(3, picture.maxY - badgeSide + 2), width: badgeSide, height: badgeSide)
         statusPill.frame = NSRect(x: picture.minX + 4, y: max(picture.minY + 4, picture.maxY - 22), width: 18, height: 18)
         positionCloseButton()
     }
@@ -366,7 +366,7 @@ final class SwitcherPanel: NSPanel {
     var onClose: ((Int) -> Void)?
     var onTurnPage: ((Int) -> Void)?
     var onPageChange: ((Range<Int>) -> Void)?
-    private let previews: SwitcherPreviews
+    let previews: SwitcherPreviews
     private let root = NSView()
     private let shadowLayer = CALayer()
     private let shadowMask = CAShapeLayer()

@@ -55,8 +55,8 @@ final class ClickPolicyTests: XCTestCase {
 
 final class WindowFilterTests: XCTestCase {
     private func window(_ subrole: String?, level: Int? = 0, size: CGSize? = CGSize(width: 900, height: 600), title: String? = "文稿",
-                        role: String? = "AXWindow", bundle: String? = "com.example.app", path: String? = nil) -> WindowTraits {
-        WindowTraits(role: role, subrole: subrole, title: title, size: size, level: level, bundleID: bundle, executablePath: path)
+                        role: String? = "AXWindow", isModal: Bool? = nil, bundle: String? = "com.example.app", path: String? = nil) -> WindowTraits {
+        WindowTraits(role: role, subrole: subrole, title: title, size: size, level: level, isModal: isModal, bundleID: bundle, executablePath: path)
     }
 
     func testStandardWindowsAreListed() {
@@ -68,6 +68,17 @@ final class WindowFilterTests: XCTestCase {
     func testDialogsOnTheNormalLevelAreListed() {
         // 最小化或被隐藏的窗口会被系统改报成对话框；有些 App 的主窗口本来就是对话框
         XCTAssertTrue(isListableWindow(window("AXDialog")))
+        XCTAssertTrue(isListableWindow(window("AXDialog", isModal: false)))
+    }
+
+    func testModalAlertsAndSheetsAreNotListed() {
+        // NSAlert.runModal()：AXWindow + AXDialog + modal=true + level=8
+        XCTAssertFalse(isListableWindow(window("AXDialog", level: 8, size: CGSize(width: 266, height: 180), title: "", isModal: true)))
+        // 哪怕在普通层级（level=0）或命中宽松应用规则，模态弹窗和 AXSheet 也不列入
+        XCTAssertFalse(isListableWindow(window("AXDialog", level: 0, isModal: true)))
+        XCTAssertFalse(isListableWindow(window("AXStandardWindow", level: 0, isModal: true, bundle: "com.apple.iWork.Keynote")))
+        XCTAssertFalse(isListableWindow(window(nil, level: 0, size: CGSize(width: 260, height: 96), title: "", role: "AXSheet")))
+        XCTAssertFalse(isListableWindow(window(nil, level: 0, size: CGSize(width: 260, height: 96), title: "", role: "AXSheet", bundle: "com.apple.iWork.Keynote")))
     }
 
     func testFloatingPanelsAreNotListed() {
@@ -112,12 +123,15 @@ final class WindowFilterTests: XCTestCase {
 }
 
 final class KeptWindowTests: XCTestCase {
-    private func kept(onScreen: Bool = false, layer: Int = 0, size: CGSize = CGSize(width: 1297, height: 887), title: Bool = true, spaces: [Int] = [1]) -> Bool {
-        isKeptWindow(layer: layer, isOnScreen: onScreen, alpha: 1, size: size, hasTitle: title, windowSpaces: spaces, knownSpaces: [1, 852])
+    private func kept(onScreen: Bool = false, layer: Int = 0, size: CGSize = CGSize(width: 1297, height: 887),
+                      title: Bool = true, spaces: [Int] = [1], sharingState: Int? = nil) -> Bool {
+        isKeptWindow(layer: layer, isOnScreen: onScreen, alpha: 1, size: size, hasTitle: title,
+                     windowSpaces: spaces, knownSpaces: [1, 852], sharingState: sharingState)
     }
 
     func testAClosedMainWindowThatIsStillAroundCounts() {
         XCTAssertTrue(kept())
+        XCTAssertTrue(kept(sharingState: Int(CGWindowSharingType.readOnly.rawValue)))
     }
 
     func testOtherWindowsDoNot() {
@@ -132,6 +146,75 @@ final class KeptWindowTests: XCTestCase {
         XCTAssertFalse(kept(layer: 3))
         // 挂在一个已经不存在的桌面上
         XCTAssertFalse(kept(spaces: [99]))
+        // 禁止截屏（NSWindow.SharingType.none）的窗口无法取图
+        XCTAssertFalse(kept(sharingState: Int(CGWindowSharingType.none.rawValue)))
+    }
+}
+
+final class PreviewCapturePolicyTests: XCTestCase {
+    func testWindowShareablePolicy() {
+        XCTAssertFalse(isWindowShareable(sharingState: Int(CGWindowSharingType.none.rawValue)))
+        XCTAssertTrue(isWindowShareable(sharingState: Int(CGWindowSharingType.readOnly.rawValue)))
+        XCTAssertTrue(isWindowShareable(sharingState: Int(CGWindowSharingType.readWrite.rawValue)))
+        XCTAssertTrue(isWindowShareable(sharingState: nil))
+    }
+
+    private func makeImage(width: Int = 8, height: Int = 8, bpc: Int = 8, bpp: Int = 32,
+                           bitmapInfo: CGBitmapInfo, fill: [UInt8]) -> CGImage {
+        let bpr = width * (bpp / 8)
+        let data = Data(fill) as CFData
+        let provider = CGDataProvider(data: data)!
+        return CGImage(width: width, height: height, bitsPerComponent: bpc, bitsPerPixel: bpp,
+                       bytesPerRow: bpr, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo,
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+    }
+
+    func testOpaqueImageIsAlwaysVisible() {
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        let black = makeImage(bitmapInfo: bitmapInfo, fill: [UInt8](repeating: 0, count: 8 * 8 * 4))
+        XCTAssertTrue(imageHasVisiblePixels(black))
+    }
+
+    func testTransparentAndVisible32BitFormats() {
+        let formats: [(name: String, info: CGBitmapInfo, alphaByte: Int)] = [
+            // ScreenCaptureKit / WindowServer 默认格式：BGRA8888 (little-endian + premultipliedFirst)
+            ("BGRA32", CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), 3),
+            ("ARGB32", CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Big.rawValue), 0),
+            ("RGBA32", CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), 3),
+            ("ABGR32", CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), 0),
+        ]
+
+        for format in formats {
+            // 全 0 透明图必须被拦截
+            let empty = makeImage(bitmapInfo: format.info, fill: [UInt8](repeating: 0, count: 8 * 8 * 4))
+            XCTAssertFalse(imageHasVisiblePixels(empty), "\(format.name) all-zero should be rejected")
+
+            // 只有 RGB 非零但 alpha 为 0 的像素仍不可见（确保读的是正确的 alpha 字节，而非 BGR/RGB）
+            var zeroAlpha = [UInt8](repeating: 0, count: 8 * 8 * 4)
+            for byte in 0..<4 where byte != format.alphaByte {
+                zeroAlpha[byte] = 255
+            }
+            let invisible = makeImage(bitmapInfo: format.info, fill: zeroAlpha)
+            XCTAssertFalse(imageHasVisiblePixels(invisible), "\(format.name) alpha=0 should be rejected")
+
+            // 远离中心、仅角落有 1 个非透明像素也必须判定可见
+            var cornerVisible = [UInt8](repeating: 0, count: 8 * 8 * 4)
+            let lastPixel = (8 * 8 - 1) * 4
+            cornerVisible[lastPixel + format.alphaByte] = 1
+            let visible = makeImage(bitmapInfo: format.info, fill: cornerVisible)
+            XCTAssertTrue(imageHasVisiblePixels(visible), "\(format.name) single visible corner pixel should pass")
+        }
+    }
+
+    func testTransparentAndVisible16BitPerComponentImages() {
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue)
+        let empty = makeImage(width: 4, height: 4, bpc: 16, bpp: 64, bitmapInfo: info, fill: [UInt8](repeating: 0, count: 4 * 4 * 8))
+        XCTAssertFalse(imageHasVisiblePixels(empty))
+
+        var nonEmpty = [UInt8](repeating: 0, count: 4 * 4 * 8)
+        nonEmpty[6] = 1 // 第一个像素的 alpha 低字节
+        let visible = makeImage(width: 4, height: 4, bpc: 16, bpp: 64, bitmapInfo: info, fill: nonEmpty)
+        XCTAssertTrue(imageHasVisiblePixels(visible))
     }
 }
 

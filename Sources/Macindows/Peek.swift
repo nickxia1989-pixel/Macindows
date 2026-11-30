@@ -46,7 +46,12 @@ final class PeekController {
 
         Task { @MainActor [weak self] in
             let image = await Thumbnailer.capture(windowIDs: [id], fullResolution: true)[id]
-            guard let self, token == self.generation, let image else { return }
+            guard let self, token == self.generation else { return }
+            guard let image else {
+                // 从普通窗口切到禁止截屏的窗口时，收起空的原位预览面板，避免留下空白浮层
+                if self.imageView.image == nil { self.dismiss() }
+                return
+            }
             self.imageView.image = image
             self.present(animated: !self.panel.isVisible)
         }

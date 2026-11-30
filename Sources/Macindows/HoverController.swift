@@ -765,8 +765,22 @@ final class HoverController {
         captureGeneration += 1
         let generation = captureGeneration
         Task { @MainActor [weak self] in
-            let images = await Thumbnailer.capture(windowIDs: ids)
-            guard let self, generation == self.captureGeneration, !images.isEmpty else { return }
+            let blocked = await Task.detached(priority: .userInitiated) {
+                PrivateAPI.unshareableWindowIDs(in: Set(ids))
+            }.value
+            guard let self, generation == self.captureGeneration else { return }
+            if !blocked.isEmpty {
+                var evicted = false
+                for id in blocked where self.previewCache.image(for: pid, id: id) != nil {
+                    self.previewCache.remove(for: pid, id: id)
+                    evicted = true
+                }
+                if evicted { self.render() }
+            }
+            let capturable = blocked.isEmpty ? ids : ids.filter { !blocked.contains($0) }
+            guard !capturable.isEmpty else { return }
+            let images = await Thumbnailer.capture(windowIDs: capturable)
+            guard generation == self.captureGeneration, !images.isEmpty else { return }
             for (id, image) in images {
                 self.previewCache.set(image, for: pid, id: id)
             }

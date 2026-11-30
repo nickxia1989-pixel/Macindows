@@ -32,10 +32,13 @@ final class SwitcherPreviews {
         self.cache = cache
     }
 
-    /// 开启功能时预热普通应用的窗口。逐扇进行，用户正在呼出的页面可以优先取图。
+    /// 开启功能时预热普通应用的常规窗口。逐扇进行，用户正在呼出的页面可以优先取图。
     func warm() {
         let workspace = NSWorkspace.shared
-        let regular = workspace.runningApplications.filter { $0.activationPolicy == .regular }
+        let me = ProcessInfo.processInfo.processIdentifier
+        let regular = workspace.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.processIdentifier != me
+        }
         for app in regular { observe(app, warmExisting: false) }
         let center = workspace.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
@@ -51,36 +54,56 @@ final class SwitcherPreviews {
             })
         }
         guard Thumbnailer.isAuthorized else { return }
-        let apps = Set(regular.map(\.processIdentifier))
         warmup = Task { [weak self] in
-            let windows = await Task.detached(priority: .utility) {
-                let info = CGWindowListCopyWindowInfo(.excludeDesktopElements, kCGNullWindowID) as? [[String: Any]] ?? []
-                return info.compactMap { entry -> Window? in
-                    guard let pid = entry[kCGWindowOwnerPID as String] as? pid_t, apps.contains(pid),
-                          entry[kCGWindowLayer as String] as? Int == 0,
-                          let id = entry[kCGWindowNumber as String] as? CGWindowID,
-                          let bounds = entry[kCGWindowBounds as String] as? [String: Any],
-                          let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                          frame.width >= minimumListableWindowSize.width, frame.height >= minimumListableWindowSize.height else { return nil }
-                    return Window(pid: pid, id: id)
+            // 仅预热通过 WindowIndex 过滤后的常规窗口（按窗口服务器前后层次排序），
+            // 避免盲目抓取层 0 的离屏辅助窗或液态玻璃弹窗内容窗。
+            let targets = await Task.detached(priority: .utility) { () -> [(window: Window, requireOnScreen: Bool)] in
+                let context = WindowIndex.SnapshotContext.capture()
+                let info = context.windowList ?? (CGWindowListCopyWindowInfo(.excludeDesktopElements, kCGNullWindowID) as? [[String: Any]] ?? [])
+                var order: [CGWindowID: Int] = [:]
+                var unshareable = Set<CGWindowID>()
+                for (index, entry) in info.enumerated() {
+                    guard let id = entry[kCGWindowNumber as String] as? CGWindowID else { continue }
+                    if order[id] == nil { order[id] = index }
+                    if !isWindowShareable(sharingState: entry[kCGWindowSharingState as String] as? Int) {
+                        unshareable.insert(id)
+                    }
                 }
+                var found: [(rank: Int, window: Window, requireOnScreen: Bool)] = []
+                for app in regular where !app.isTerminated {
+                    guard !Task.isCancelled else { return [] }
+                    guard let snapshot = WindowIndex.snapshot(of: app, context: context) else { continue }
+                    let pid = app.processIdentifier
+                    for win in snapshot.windows {
+                        guard let id = win.id, !unshareable.contains(id) else { continue }
+                        let requireOnScreen = !win.isMinimized && !snapshot.isHidden && win.isOnCurrentSpace
+                        found.append((order[id] ?? .max, Window(pid: pid, id: id), requireOnScreen))
+                    }
+                }
+                found.sort { $0.rank < $1.rank }
+                return found.prefix(64).map { ($0.window, $0.requireOnScreen) }
             }.value
-            for window in windows.prefix(64) {
+            for target in targets {
                 guard !Task.isCancelled, let self else { return }
-                _ = await self.fastImage(for: window)
+                _ = await self.fastImage(for: target.window, requireOnScreen: target.requireOnScreen)
             }
         }
     }
 
     private func observe(_ app: NSRunningApplication, warmExisting: Bool = true) {
-        guard !stopped, app.activationPolicy == .regular, !app.isTerminated, Thumbnailer.isAuthorized else { return }
+        guard !stopped, app.activationPolicy == .regular, !app.isTerminated,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier, Thumbnailer.isAuthorized else { return }
         let pid = app.processIdentifier
         guard observations[pid]?.app != app else { return }
         observations[pid]?.stop()
         observations[pid] = SwitcherWindowObservation(app: app, warmExisting: warmExisting, cachedImage: { [weak self] id in
             self?.cache.image(for: pid, id: id)
-        }) { [weak self] id in
-            Task { [weak self] in _ = await self?.fastImage(for: Window(pid: pid, id: id)) }
+        }) { [weak self] id, requireOnScreen in
+            Task { [weak self] in
+                // 新建窗口通知可能在窗口层级、模态标记或首帧渲染落定前触发；稍等片刻并确认在屏再抓图。
+                if requireOnScreen { try? await Task.sleep(for: .milliseconds(250)) }
+                _ = await self?.fastImage(for: Window(pid: pid, id: id), requireOnScreen: requireOnScreen)
+            }
         }
     }
 
@@ -116,7 +139,11 @@ final class SwitcherPreviews {
         checkpoint?.cancel()
         guard let window, Thumbnailer.isAuthorized else { return }
         checkpoint = Task { [weak self] in
-            _ = await self?.fastImage(for: window, refresh: true)
+            // 稍作缓冲，避开瞬态切换和窗口尚未稳定上屏的瞬间。
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, self != nil, Thumbnailer.isAuthorized,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid else { return }
+            _ = await self?.fastImage(for: window, refresh: true, requireOnScreen: true)
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled, self != nil, Thumbnailer.isAuthorized,
@@ -125,20 +152,23 @@ final class SwitcherPreviews {
                 let recentlyUsed = [CGEventType.keyDown, .leftMouseDown, .scrollWheel].contains {
                     CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < 3.5
                 }
-                if recentlyUsed, await self?.fastImage(for: window, refresh: true) == nil { return }
+                if recentlyUsed, await self?.fastImage(for: window, refresh: true, requireOnScreen: true) == nil { return }
             }
         }
     }
 
     /// 窗口服务通常已有合成好的画面，最小化时也能读取。预热与当前页共用进行中的请求。
     /// 按屏幕原生分辨率抓取再缩到 1024px，与 capturePage 的 Retina 清晰度保持一致，避免先糊后清。
-    private func fastImage(for window: Window, refresh: Bool = false) async -> NSImage? {
+    private func fastImage(for window: Window, refresh: Bool = false, requireOnScreen: Bool = false) async -> NSImage? {
         guard !stopped, !Task.isCancelled else { return nil }
         if !refresh, let image = cache.image(for: window.pid, id: window.id) { return image }
         if let task = inFlight[window] { return await task.value }
         let task = Task { [weak self] () -> NSImage? in
-            let raw = await Task.detached(priority: Task.currentPriority) {
-                Thumbnailer.windowServerThumbnail(window.id, longestSide: 1024, highResolution: true)
+            let raw = await Task.detached(priority: Task.currentPriority) { () -> CGImage? in
+                // macOS 27 的液态玻璃弹窗内容窗（_NSAlertPanel）kCGWindowIsOnscreen 为 false，
+                // 跨进程对其调用 CGSHWCaptureWindowList 会触发 WindowServer restricted context pid mismatch 并导致弹窗空白。
+                if requireOnScreen, !PrivateAPI.isWindowOnScreen(window.id) { return nil }
+                return Thumbnailer.windowServerThumbnail(window.id, longestSide: 1024, highResolution: true)
             }.value
             guard let self, let raw, !Task.isCancelled, Thumbnailer.isAuthorized else { return nil }
             let image = NSImage(cgImage: raw, size: NSSize(width: raw.width, height: raw.height))
@@ -180,10 +210,24 @@ final class SwitcherPreviews {
         }
         capture = Task { [weak self] in
             guard let self else { return }
+            // 禁止跨进程截屏的窗口（如微信隐私保护主窗）无法取得像素：跳过抓图并立刻放行首帧，
+            // 避免它一直留在 missing 中把每次 ⌘Tab 拖慢到 220ms 超时。
+            let unshareable = await Task.detached(priority: .userInitiated) {
+                PrivateAPI.unshareableWindowIDs(in: Set(windows.map(\.id)))
+            }.value
+            guard !Task.isCancelled else { return }
+            if !unshareable.isEmpty {
+                for window in windows where unshareable.contains(window.id) {
+                    self.cache.remove(for: window.pid, id: window.id)
+                    self.images.removeValue(forKey: window.id)
+                }
+            }
+            let capturableMissing = missing.filter { !unshareable.contains($0.id) }
+            if capturableMissing.isEmpty { self.showFirstFrame() }
             var fresh = Set<Window>()
-            for start in stride(from: 0, to: missing.count, by: 4) {
+            for start in stride(from: 0, to: capturableMissing.count, by: 4) {
                 guard !Task.isCancelled else { return }
-                let batch = missing[start..<min(start + 4, missing.count)]
+                let batch = capturableMissing[start..<min(start + 4, capturableMissing.count)]
                 await withTaskGroup(of: (Window, NSImage?).self) { group in
                     for window in batch { group.addTask { (window, await self.fastImage(for: window)) } }
                     for await (window, image) in group {
@@ -195,10 +239,11 @@ final class SwitcherPreviews {
                 }
             }
             guard !Task.isCancelled else { return }
-            if missing.allSatisfy({ fresh.contains($0) }) { self.showFirstFrame() }
+            if capturableMissing.allSatisfy({ fresh.contains($0) }) { self.showFirstFrame() }
 
             // 已有首帧的窗口更新内容；窗口服务没给画面的再用公开截屏接口补一次。
-            let remaining = windows.filter { !fresh.contains($0) }
+            let remaining = windows.filter { !fresh.contains($0) && !unshareable.contains($0.id) }
+            let expectedCount = windows.filter { !unshareable.contains($0.id) }.count
             let keys = Dictionary(remaining.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             await Thumbnailer.capturePage(windowIDs: remaining.map(\.id), maxPixelSize: min(512, maxSize)) { batch in
                 guard !Task.isCancelled, Thumbnailer.isAuthorized else { return }
@@ -208,7 +253,7 @@ final class SwitcherPreviews {
                     self.images[id] = image
                 }
                 if self.firstFrame == nil { refresh(batch) }
-                else if self.images.count == windows.count { self.showFirstFrame() }
+                else if self.images.count >= expectedCount { self.showFirstFrame() }
             }
             if !Task.isCancelled { self.showFirstFrame() }
         }

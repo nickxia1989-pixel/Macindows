@@ -58,7 +58,8 @@ enum PrivateAPI {
         let options: UInt32 = (1 << 11) | (fullResolution ? 1 << 8 : 1 << 9) | (1 << 19)
         guard let images = captureWindowList(mainConnection(), &id, 1, options)?.takeRetainedValue() as? [AnyObject],
               let first = images.first, CFGetTypeID(first) == CGImage.typeID else { return nil }
-        return (first as! CGImage)
+        let image = first as! CGImage
+        return imageHasVisiblePixels(image) ? image : nil
     }
 
     /// 把指定 App 的指定窗口切到最前，并且只带这一个窗口上来（公开接口会把该 App 的所有窗口都带上来）。
@@ -90,6 +91,31 @@ enum PrivateAPI {
         guard let mainConnection, let getWindowLevel else { return nil }
         var level: Int32 = 0
         return getWindowLevel(mainConnection(), id, &level) == 0 ? Int(level) : nil
+    }
+
+    /// 窗口此刻是否正在屏幕上显示（非最小化、非隐藏、不在别的桌面，也不是 macOS 27 液态玻璃弹窗的离屏内容窗）。
+    static func isWindowOnScreen(_ id: CGWindowID) -> Bool {
+        guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              let info = list.first else { return false }
+        return (info[kCGWindowIsOnscreen as String] as? Bool) == true
+    }
+
+    /// 返回指定窗口集合中明确禁止跨进程截屏（`kCGWindowSharingState == .none`，如防录屏/隐私保护窗口）的窗口号。
+    /// 使用 `.excludeDesktopElements` 批量查询，确保最小化、隐藏或在其他桌面上的窗口也能准确读到共享状态。
+    static func unshareableWindowIDs(in wanted: Set<CGWindowID>,
+                                     windowList: [[String: Any]]? = nil) -> Set<CGWindowID> {
+        guard !wanted.isEmpty else { return [] }
+        let list = windowList ?? (CGWindowListCopyWindowInfo(.excludeDesktopElements, kCGNullWindowID) as? [[String: Any]] ?? [])
+        var blocked = Set<CGWindowID>()
+        for info in list {
+            guard let number = info[kCGWindowNumber as String] as? Int else { continue }
+            let id = CGWindowID(number)
+            guard wanted.contains(id) else { continue }
+            if !isWindowShareable(sharingState: info[kCGWindowSharingState as String] as? Int) {
+                blocked.insert(id)
+            }
+        }
+        return blocked
     }
 
     /// 窗口所在的桌面（调度中心里的一个个「桌面」，全屏的窗口各占一个）。读不到、或者窗口不在任何桌面上时为空

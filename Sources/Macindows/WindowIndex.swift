@@ -91,11 +91,15 @@ enum WindowIndex {
     /// 把辅助功能里的一个窗口元素读成 AppWindow；不该列出来的返回 nil
     static func makeWindow(_ window: AXUIElement, of app: NSRunningApplication, layout: PrivateAPI.SpaceLayout?,
                            onCurrentSpace: Bool? = nil) -> AppWindow? {
+        let role = window.string(kAXRoleAttribute)
+        if let role, role != kAXWindowRole { return nil }
+        let isModal = window.bool(kAXModalAttribute)
+        if isModal == true { return nil }
         let id = PrivateAPI.windowID(of: window)
         let frame = window.frame
         let title = window.string(kAXTitleAttribute) ?? ""
-        let traits = WindowTraits(role: window.string(kAXRoleAttribute), subrole: window.string(kAXSubroleAttribute), title: title,
-                                  size: frame?.size, level: id.flatMap(PrivateAPI.windowLevel),
+        let traits = WindowTraits(role: role, subrole: window.string(kAXSubroleAttribute), title: title,
+                                  size: frame?.size, level: id.flatMap(PrivateAPI.windowLevel), isModal: isModal,
                                   bundleID: app.bundleIdentifier, executablePath: app.executableURL?.path)
         guard isListableWindow(traits) else { return nil }
         var current = onCurrentSpace ?? true
@@ -110,6 +114,19 @@ enum WindowIndex {
                          isMain: window.bool(kAXMainAttribute) ?? false,
                          frame: frame, isOnCurrentSpace: current,
                          isFullScreen: fullScreen, canMinimize: canMinimize)
+    }
+
+    /// 判断辅助功能元素是不是应纳入切换器与焦点跟踪的常规窗口（与 makeWindow 使用同一套过滤规则）。
+    static func isListable(_ window: AXUIElement, of app: NSRunningApplication, id: CGWindowID?) -> Bool {
+        let role = window.string(kAXRoleAttribute)
+        guard role == kAXWindowRole else { return false }
+        let isModal = window.bool(kAXModalAttribute)
+        if isModal == true { return false }
+        let traits = WindowTraits(role: role, subrole: window.string(kAXSubroleAttribute),
+                                  title: window.string(kAXTitleAttribute) ?? "",
+                                  size: window.frame?.size, level: id.flatMap(PrivateAPI.windowLevel), isModal: isModal,
+                                  bundleID: app.bundleIdentifier, executablePath: app.executableURL?.path)
+        return isListableWindow(traits)
     }
 
     /// 这个 App 在别的桌面上的窗口。先看窗口服务器那边有没有这样的窗口，有才去辅助功能里逐个编号找。
@@ -153,7 +170,8 @@ enum WindowIndex {
             let id = CGWindowID(number), title = info[kCGWindowName as String] as? String ?? ""
             guard isKeptWindow(layer: info[kCGWindowLayer as String] as? Int ?? -1, isOnScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false,
                                alpha: info[kCGWindowAlpha as String] as? Double ?? 1, size: bounds.size, hasTitle: !title.isEmpty,
-                               windowSpaces: PrivateAPI.spaces(of: id), knownSpaces: layout.all) else { return nil }
+                               windowSpaces: PrivateAPI.spaces(of: id), knownSpaces: layout.all,
+                               sharingState: info[kCGWindowSharingState as String] as? Int) else { return nil }
             return (id, title)
         }
     }

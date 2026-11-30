@@ -1,4 +1,5 @@
 import AppKit
+import MacindowsCore
 import ScreenCaptureKit
 
 /// 窗口缩略图。需要「屏幕录制」权限；没有权限时悬停窗只显示标题列表。
@@ -28,20 +29,30 @@ enum Thumbnailer {
     /// fullResolution 为真时按窗口原本的大小截（给「原位预览」用），否则缩到 maxPixelSize 以内。
     static func capture(windowIDs: [CGWindowID], maxPixelSize: CGFloat = 560, fullResolution: Bool = false) async -> [CGWindowID: NSImage] {
         guard !Task.isCancelled, isAuthorized, !windowIDs.isEmpty else { return [:] }
+        let blocked = await Task.detached(priority: .userInitiated) {
+            PrivateAPI.unshareableWindowIDs(in: Set(windowIDs))
+        }.value
+        let shareable = blocked.isEmpty ? windowIDs : windowIDs.filter { !blocked.contains($0) }
+        guard !Task.isCancelled, !shareable.isEmpty else { return [:] }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
               !Task.isCancelled else { return [:] }
-        return await capture(windowIDs: windowIDs, in: content, maxPixelSize: maxPixelSize, fullResolution: fullResolution)
+        return await capture(windowIDs: shareable, in: content, maxPixelSize: maxPixelSize, fullResolution: fullResolution)
     }
 
     /// 快速切换器的一页可能有几十扇窗口。只枚举一次屏幕内容，分批截图并交给面板显示。
     static func capturePage(windowIDs: [CGWindowID], maxPixelSize: CGFloat,
                             receive: @MainActor ([CGWindowID: NSImage]) -> Void) async {
-        guard !Task.isCancelled, !windowIDs.isEmpty, isAuthorized,
+        guard !Task.isCancelled, !windowIDs.isEmpty, isAuthorized else { return }
+        let blocked = await Task.detached(priority: .userInitiated) {
+            PrivateAPI.unshareableWindowIDs(in: Set(windowIDs))
+        }.value
+        let shareable = blocked.isEmpty ? windowIDs : windowIDs.filter { !blocked.contains($0) }
+        guard !Task.isCancelled, !shareable.isEmpty,
               let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) else { return }
         let batchSize = 6
-        for start in stride(from: 0, to: windowIDs.count, by: batchSize) {
+        for start in stride(from: 0, to: shareable.count, by: batchSize) {
             guard !Task.isCancelled else { return }
-            let batch = Array(windowIDs[start..<min(start + batchSize, windowIDs.count)])
+            let batch = Array(shareable[start..<min(start + batchSize, shareable.count)])
             let images = await capture(windowIDs: batch, in: content, maxPixelSize: maxPixelSize, fullResolution: false)
             guard !Task.isCancelled else { return }
             await receive(images)
@@ -65,7 +76,8 @@ enum Thumbnailer {
                     configuration.showsCursor = false
                     configuration.ignoreShadowsSingleWindow = true
                     let filter = SCContentFilter(desktopIndependentWindow: window)
-                    guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else {
+                    guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration),
+                          imageHasVisiblePixels(image) else {
                         return (window.windowID, nil)
                     }
                     return (window.windowID, NSImage(cgImage: image, size: size))

@@ -41,6 +41,7 @@ enum Diagnose {
             add("悬停通知可订阅: \(dock.isListening ? "是" : "否")；程序坞此刻说鼠标停在: \(dock.hoveredItem()?.title ?? "没有图标上")")
             dock.stop()
             let items = dock.allItems()
+            let allWindows = CGWindowListCopyWindowInfo(.excludeDesktopElements, kCGNullWindowID) as? [[String: Any]] ?? []
             add("程序坞图标 \(items.count) 个")
             for item in items {
                 var line = "  [\(item.subrole.replacingOccurrences(of: "AX", with: ""))] \(item.title) \(brief(item.frame))"
@@ -51,8 +52,10 @@ enum Diagnose {
                 line += " 运行中 最前=\(snapshot.isFrontmost) 隐藏=\(snapshot.isHidden) 窗口=\(snapshot.windows.count) 点击→\(dockClickAction(for: snapshot.state))"
                 if snapshot.windows.isEmpty, Thumbnailer.isAuthorized { line += " 关掉但留着的窗口=\(WindowIndex.keptWindows(of: app).count)" }
                 add(line)
+                let unshareable = PrivateAPI.unshareableWindowIDs(in: Set(snapshot.windows.compactMap(\.id)), windowList: allWindows)
                 for window in snapshot.windows {
-                    add("      · \(window.title.prefix(24)) 窗口号=\(window.id.map(String.init) ?? "无") 最小化=\(window.isMinimized) 主窗口=\(window.isMain)\(window.isOnCurrentSpace ? "" : " 在别的桌面")")
+                    let protectedTag = window.id.map { unshareable.contains($0) ? " 禁止截屏" : "" } ?? ""
+                    add("      · \(window.title.prefix(24)) 窗口号=\(window.id.map(String.init) ?? "无") 最小化=\(window.isMinimized) 主窗口=\(window.isMain)\(window.isOnCurrentSpace ? "" : " 在别的桌面")\(protectedTag)")
                 }
             }
             let interceptor = ClickInterceptor()

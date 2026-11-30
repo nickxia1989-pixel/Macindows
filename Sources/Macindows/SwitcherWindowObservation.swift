@@ -14,10 +14,10 @@ final class SwitcherWindowObservation {
     private(set) var lastPreview = LastWindowPreview<NSImage>()
     private var stopped = false
     private let cachedImage: (CGWindowID) -> NSImage?
-    private let onCreated: (CGWindowID) -> Void
+    private let onCreated: (CGWindowID, Bool) -> Void
 
     init(app: NSRunningApplication, warmExisting: Bool, cachedImage: @escaping (CGWindowID) -> NSImage?,
-         onCreated: @escaping (CGWindowID) -> Void) {
+         onCreated: @escaping (CGWindowID, Bool) -> Void) {
         self.app = app
         self.cachedImage = cachedImage
         self.onCreated = onCreated
@@ -39,8 +39,14 @@ final class SwitcherWindowObservation {
         if let snapshot = WindowIndex.snapshot(of: app) {
             synchronize(snapshot.windows)
             if warmExisting {
-                let ids = snapshot.windows.compactMap(\.id)
-                DispatchQueue.main.async { if !self.stopped { ids.forEach(self.onCreated) } }
+                let targets = snapshot.windows.compactMap { window -> (CGWindowID, Bool)? in
+                    guard let id = window.id else { return nil }
+                    let requireOnScreen = !window.isMinimized && !snapshot.isHidden && window.isOnCurrentSpace
+                    return (id, requireOnScreen)
+                }
+                DispatchQueue.main.async {
+                    if !self.stopped { targets.forEach { self.onCreated($0.0, $0.1) } }
+                }
             }
         }
         let source = AXObserverGetRunLoopSource(created)
@@ -68,7 +74,8 @@ final class SwitcherWindowObservation {
             register(window)
             publishCandidate()
             if let id = window.id {
-                DispatchQueue.main.async { if !self.stopped { self.onCreated(id) } }
+                let requireOnScreen = !window.isMinimized && !app.isHidden && window.isOnCurrentSpace
+                DispatchQueue.main.async { if !self.stopped { self.onCreated(id, requireOnScreen) } }
             }
         }
     }

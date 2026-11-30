@@ -23,6 +23,10 @@ final class SharedPreviewCache: @unchecked Sendable {
         cache.setObject(image, forKey: Self.key(pid: pid, id: id), cost: max(1, bytes))
     }
 
+    func remove(for pid: pid_t, id: CGWindowID) {
+        cache.removeObject(forKey: Self.key(pid: pid, id: id))
+    }
+
     func removeAll() {
         cache.removeAllObjects()
     }

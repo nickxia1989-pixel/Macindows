@@ -18,6 +18,7 @@ final class WindowFocusHistory {
     private var activation: NSObjectProtocol?
     private var observer: AXObserver?
     private var generation = 0
+    private var app: NSRunningApplication?
     private var pid: pid_t?
     private var recent: [SwitcherWindowKey] = []
 
@@ -42,15 +43,18 @@ final class WindowFocusHistory {
         let current = generation
         if let observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes) }
         observer = nil
+        self.app = nil
         pid = nil
         guard let app, app.activationPolicy == .regular else { return }
         let pid = app.processIdentifier
+        self.app = app
         self.pid = pid
         // 关掉最后一扇窗口后，应用卡片沿用这次激活的顺序。
         note(.application(pid))
         queue.async { [weak self] in
             guard let self else { return }
             let application = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(application, 0.3)
             let callback: AXObserverCallback = { _, element, _, context in
                 guard let context else { return }
                 Unmanaged<WindowFocusHistory>.fromOpaque(context).takeUnretainedValue().focusChanged(element)
@@ -63,7 +67,7 @@ final class WindowFocusHistory {
                 subscribed = created
             }
             let subscription = subscribed
-            let key = self.focusedKey(in: application, pid: pid)
+            let key = self.focusedKey(in: application, of: app)
             DispatchQueue.main.async {
                 guard self.generation == current else { return }
                 if let key { self.note(key) }
@@ -74,16 +78,19 @@ final class WindowFocusHistory {
     }
 
     private func focusChanged(_ element: AXUIElement) {
-        guard let pid, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+        guard let app, let pid, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
         let current = generation
         queue.async { [weak self] in
             guard let self else { return }
+            let role = element.string(kAXRoleAttribute)
+            // 依附于父窗口的表（AXSheet）弹出时焦点短暂落在表上，直接忽略，避免记入历史或触发弹窗截图。
+            if role == kAXSheetRole { return }
             let key: SwitcherWindowKey?
-            if element.string(kAXRoleAttribute) == kAXWindowRole {
-                guard element.bool(kAXMinimizedAttribute) != true else { return }
-                key = SwitcherWindowKey(pid: pid, element: element, id: PrivateAPI.windowID(of: element))
+            if role == kAXWindowRole {
+                // 模态弹窗（NSAlert 等）和浮层面板虽然 role 也是 AXWindow，但不是可切换的常规窗口，直接忽略。
+                key = self.listableKey(for: element, of: app)
             } else {
-                key = self.focusedKey(in: AXUIElementCreateApplication(pid), pid: pid)
+                key = self.focusedKey(in: AXUIElementCreateApplication(pid), of: app)
             }
             guard let key else { return }
             DispatchQueue.main.async {
@@ -92,9 +99,24 @@ final class WindowFocusHistory {
         }
     }
 
-    private func focusedKey(in application: AXUIElement, pid: pid_t) -> SwitcherWindowKey? {
-        guard let window = application.element(kAXFocusedWindowAttribute), window.bool(kAXMinimizedAttribute) != true else { return nil }
-        return SwitcherWindowKey(pid: pid, element: window, id: PrivateAPI.windowID(of: window))
+    private func focusedKey(in application: AXUIElement, of app: NSRunningApplication) -> SwitcherWindowKey? {
+        if let window = application.element(kAXFocusedWindowAttribute),
+           let key = listableKey(for: window, of: app) {
+            return key
+        }
+        // 焦点落在模态弹窗或表（AXSheet）上时，回退记录背后的常规主窗口，不把弹窗记入历史也不触碰弹窗。
+        if let main = application.element(kAXMainWindowAttribute),
+           let key = listableKey(for: main, of: app) {
+            return key
+        }
+        return nil
+    }
+
+    private func listableKey(for window: AXUIElement, of app: NSRunningApplication) -> SwitcherWindowKey? {
+        guard window.bool(kAXMinimizedAttribute) != true else { return nil }
+        let id = PrivateAPI.windowID(of: window)
+        guard WindowIndex.isListable(window, of: app, id: id) else { return nil }
+        return SwitcherWindowKey(pid: app.processIdentifier, element: window, id: id)
     }
 
     func note(_ key: SwitcherWindowKey) {
